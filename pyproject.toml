@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "osb"
+version = "0.1.0"
+description = "Open Service Broker — reference implementation of the async edge-provisioning platform described by Vasilios Syrakis (https://www.youtube.com/watch?v=55pTFVoclvE)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.110",
+  "uvicorn[standard]>=0.27",
+  "pydantic>=2.5",
+  "boto3>=1.34",
+  "jinja2>=3.1",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8",
+  "httpx>=0.27",
+  "moto[dynamodb,sqs]>=5",
+]
+
+[project.scripts]
+osb-api    = "osb.main:run_api"
+osb-worker = "osb.main:run_worker"
+osb-demo   = "osb.main:run_demo"
+sovereign  = "sovereign.main:run"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["osb*", "sovereign*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts   = "-ra"

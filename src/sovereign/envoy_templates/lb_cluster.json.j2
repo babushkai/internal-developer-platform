@@ -1,0 +1,11 @@
+{
+  "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+  "name": "lb-cluster-{{ instance_id }}",
+  "type": "EDS",
+  "eds_cluster_config": {
+    "service_name": "lb-eds-{{ instance_id }}",
+    "eds_config": { "ads": {} }
+  },
+  "connect_timeout": "1s",
+  "lb_policy": "ROUND_ROBIN"
+}

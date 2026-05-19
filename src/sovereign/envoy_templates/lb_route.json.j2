@@ -1,0 +1,12 @@
+{
+  "@type": "type.googleapis.com/envoy.config.route.v3.RouteConfiguration",
+  "name": "lb-route-{{ instance_id }}",
+  "virtual_hosts": [{
+    "name": "vh-{{ instance_id }}",
+    "domains": ["{{ attributes.hostname }}"],
+    "routes": [{
+      "match": { "prefix": "/" },
+      "route": { "cluster": "lb-cluster-{{ instance_id }}" }
+    }]
+  }]
+}

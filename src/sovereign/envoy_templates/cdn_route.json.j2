@@ -1,0 +1,18 @@
+{
+  "@type": "type.googleapis.com/envoy.config.route.v3.RouteConfiguration",
+  "name": "cdn-route-{{ instance_id }}",
+  "virtual_hosts": [{
+    "name": "cdn-vh-{{ instance_id }}",
+    "domains": ["{{ attributes.domain_name }}"],
+    "routes": [{
+      "match": { "prefix": "/" },
+      "route": {
+        "cluster": "cdn-cluster-{{ instance_id }}",
+        "host_rewrite_literal": "{{ parameters.origin | replace('https://','') | replace('http://','') }}"
+      },
+      "response_headers_to_add": [{
+        "header": { "key": "x-cache", "value": "MISS" }
+      }]
+    }]
+  }]
+}

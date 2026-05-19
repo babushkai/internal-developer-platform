@@ -1,0 +1,28 @@
+{
+  "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+  "name": "cdn-cluster-{{ instance_id }}",
+  "type": "LOGICAL_DNS",
+  "connect_timeout": "1s",
+  "dns_lookup_family": "V4_ONLY",
+  "load_assignment": {
+    "cluster_name": "cdn-cluster-{{ instance_id }}",
+    "endpoints": [{
+      "lb_endpoints": [{
+        "endpoint": {
+          "address": {
+            "socket_address": {
+              "address": "{{ parameters.origin | replace('https://','') | replace('http://','') }}",
+              "port_value": {{ 443 if parameters.origin.startswith('https://') else 80 }}
+            }
+          }
+        }
+      }]
+    }]
+  },
+  "transport_socket": {
+    "name": "envoy.transport_sockets.tls",
+    "typed_config": {
+      "@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext"
+    }
+  }
+}

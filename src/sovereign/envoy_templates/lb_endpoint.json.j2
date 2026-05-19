@@ -1,0 +1,20 @@
+{
+  "@type": "type.googleapis.com/envoy.config.endpoint.v3.ClusterLoadAssignment",
+  "cluster_name": "lb-eds-{{ instance_id }}",
+  "endpoints": [{
+    "lb_endpoints": [
+      {% for backend in parameters.get("backends", [{"address": "127.0.0.1", "port": 8080}]) %}
+      {
+        "endpoint": {
+          "address": {
+            "socket_address": {
+              "address": "{{ backend.address }}",
+              "port_value": {{ backend.port }}
+            }
+          }
+        }
+      }{% if not loop.last %},{% endif %}
+      {% endfor %}
+    ]
+  }]
+}
