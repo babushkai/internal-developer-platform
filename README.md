@@ -7,29 +7,122 @@ walks through in *[I was laid off by Atlassian](https://www.youtube.com/watch?v=
 2. **Sovereign** — Envoy xDS control plane that reads OSB-provisioned LB/CDN instances and renders them into Envoy v3 resources via Jinja2 templates.
 3. **auth-service** — Rust/axum HTTP service that fronts the Envoy data plane as an `ext_authz` backend, with HMAC-SHA256 token verification and per-key rate limiting.
 
+### Control plane — provisioning flow
+
 ```
-                  ┌────────────────────────────────────────┐
-                  │              control plane              │
-                  └────────────────────────────────────────┘
-   developer ──PUT /v2/...──►┌─────────┐
-                             │   OSB   │── enqueue ─► worker ─► provisions
-                             └────┬────┘                          DNS/LB/CDN
-                                  │ store (DynamoDB / dict)
-                                  ▼
-                             ┌──────────────────────────┐
-                             │  Sovereign (xDS server)  │ ◄── Envoy data plane
-                             └──────────────────────────┘     polls /v3/discovery:*
-                                  │ (renders templates)
-                                  ▼
-                  ┌────────────────────────────────────────┐
-                  │  Envoy data plane (operator-deployed)   │
-                  │  ext_authz ──► auth-service (Rust)      │
-                  └────────────────────────────────────────┘
+                                        ┌────────────────────────────┐
+                                        │   OSB FastAPI (src/osb)    │
+   ┌─────────────┐  PUT /v2/...?…       │  Basic auth + Broker-API-  │
+   │  developer  │ ───── async ───────► │  Version + Originating-Id  │     202 + operation_id
+   │  / CI tool  │ ◄──────────────────  │                            │
+   └──────┬──────┘                      │  ├─ /v2/catalog            │
+          │                             │  ├─ provision / update     │
+          │                             │  ├─ deprovision            │
+          │ GET .../last_operation      │  ├─ bind / unbind          │
+          └────── poll ───────────────► │  ├─ fetch instance/binding │
+                                        │  └─ last_operation         │
+                                        └────────┬──────────┬────────┘
+                                       enqueue   │          │   read/write
+                                                 ▼          ▼
+                                        ┌────────────┐  ┌─────────────────┐
+                                        │ task queue │  │   state store   │
+                                        │ SQS / mem  │  │ DynamoDB / mem  │◄───┐
+                                        └─────┬──────┘  └─────────────────┘    │
+                                              │   single-table:                │
+                                              │   PK=instance_id               │
+                                              │   SK=INSTANCE | OP#… |         │
+                                              │      BINDING#… | LATEST_OP     │
+                                              ▼                                │
+                                        ┌──────────────────────────────┐       │
+                                        │  worker (src/osb/worker.py)  │       │
+                                        │  dispatch by service_id ──►  │       │
+                                        │   provisioners.py:           │       │
+                                        │   • _provision_dns           │ writes │
+                                        │   • _provision_lb            │ status │
+                                        │   • _provision_cdn           │───────┘
+                                        └──────────────────────────────┘
+                                                  │
+                                                  ▼  (real-deploy swap point —
+                                                      currently stubbed)
+                                        ┌──────────────────────────────┐
+                                        │ Route53 / ELBv2 / CloudFront │
+                                        └──────────────────────────────┘
 ```
 
-OSB is the single source of truth. Sovereign and auth-service both treat the
-broker's state as the platform's declarative description and render data-plane
-configuration from it.
+OSB is the single source of truth. The store holds instance + operation + binding
+records; the queue carries work items; the worker is the only writer of "ready" status.
+
+### Control plane — config distribution
+
+```
+                                        ┌─────────────────┐
+                                        │  state store    │  (DynamoDB / dict)
+                                        └────────┬────────┘
+                                                 │ scan for ready instances
+                                                 │ filter by node tier
+                                                 ▼
+   ┌────────────────────────────┐        ┌─────────────────────────────────┐
+   │  Envoy data plane fleet    │        │   Sovereign (src/sovereign)     │
+   │  (operator-deployed,       │        │                                 │
+   │   already running)         │        │  Jinja2 templates ──► resources │
+   │                            │        │   • lb_listener.json.j2         │
+   │  POST /v3/discovery:LDS    │ ─────► │   • lb_route / cluster / eds    │
+   │  POST /v3/discovery:CDS    │ 200 +  │   • cdn_listener / route / cdn  │
+   │  POST /v3/discovery:RDS    │ resources                                │
+   │  POST /v3/discovery:EDS    │        │  version_info = sha256(bytes)   │
+   │     {version_info,nonce}   │ ──304──│  same state ⇒ same version ⇒ 304│
+   └────────────────────────────┘        └─────────────────────────────────┘
+```
+
+Sovereign runs as a separate process. Each Envoy node sends `node.id`; Sovereign
+filters store contents by `parameters.tier` so one control plane serves many fleets.
+Version is the sha256 of the rendered resource bytes — deterministic, change-driven.
+
+### Data plane — request flow at runtime
+
+```
+                                                ┌──── DNS record provisioned by OSB
+                                                │     (svc-edge-dns)
+   ┌───────────┐   https://checkout.example.com │
+   │ end user  │ ───────────► [public DNS] ─────┘
+   └───────────┘                  │
+                                  ▼
+                       ┌────────────────────────┐
+                       │  shared Envoy fleet    │  ◄── config from Sovereign (xDS)
+                       │  • TLS termination     │
+                       │  • listener per OSB    │
+                       │    edge-lb / edge-cdn  │
+                       │    instance            │
+                       └──────┬─────────┬───────┘
+                              │ ext_authz│ route
+                              ▼          │
+                ┌────────────────────┐   │
+                │  auth-service      │   │
+                │  (Rust / axum)     │   │
+                │                    │   │
+                │  Authorization:    │   │
+                │   Bearer <token>   │   │
+                │      │             │   │
+                │      ▼             │   │
+                │  HMAC verify +     │   │
+                │  per-key bucket    │   │
+                │      │             │   │
+                │  200 / 401 / 403 / │   │
+                │  429 + retry-after │   │
+                └─────────┬──────────┘   │
+                  allow   │   deny       │
+                          ▼              ▼
+                          └──────► ┌──────────────────────────────┐
+                                   │  product team's app backends  │
+                                   │  (10.0.1.5:8080 etc — out of  │
+                                   │   scope; deployed by the team)│
+                                   └──────────────────────────────┘
+```
+
+Three independent surfaces: a developer-facing **OSB API** for provisioning, a
+machine-facing **xDS** surface that Envoy polls for config, and an end-user-facing
+**data plane** (Envoy + auth) that serves real traffic. They communicate only
+through the OSB store — no service-to-service RPC.
 
 ## Repository layout
 
